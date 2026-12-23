@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>끝말잇기 · 2인 대결</title>
+<link rel="stylesheet" href="style.css">
+<header><h1><span class="logo">끝</span>끝말잇기</h1><nav><small id="left">3회 남음</small><button id="pause">Ⅱ 일시정지</button></nav></header>
+<div style="margin-top:22px;text-align:center"><a href="./online.html">친구와 온라인 대결 →</a></div>
+<div class="players">
+<label><i>1</i><input aria-label="첫 번째 별명" maxlength="8" value="도토리"><strong>0점</strong></label>
+<label><i>2</i><input aria-label="두 번째 별명" maxlength="8" value="구름"><strong>0점</strong></label>
+</div>
+<div class="row"><b id="time"></b><small id="count"></small></div>
+<div class="track"><div id="bar"></div></div>
+<div class="layout">
+<article>
+<div class="decor" aria-hidden="true">ㄱ ㅏ<br>ㅎ ㄴ<br>ㅁ</div>
+<div id="turn" aria-live="polite"></div>
+<div id="tiles"></div>
+<p id="hint"></p>
+<form><input id="word" autocomplete="off" placeholder="단어 입력..." aria-label="이어질 단어" maxlength="20">
+<button class="primary" id="submit"></button>
+<div id="msg" role="alert"></div></form>
+</article>
+<aside><h2>⚡ 사용된 단어</h2><ul></ul></aside>
+</div>
+<footer>한 기기에서 번갈아 입력하세요. 한 차례에 15초, 성공하면 1점, 시간이 다 되면 상대가 승리해요.<br>
+마지막 글자 그대로 시작하는 두 글자 이상의 한글 단어만 가능해요. 실제 단어인지는 두 사람이 함께 판단해 주세요.</footer>
+<dialog><h2>잠시 쉬는 중</h2><p>남은 시간은 그대로 유지돼요.</p><button id="resume" class="primary">계속하기</button><button id="reset">대결 종료하고 처음으로</button></dialog>
+<script>
+const $=s=>document.querySelector(s), names=[...document.querySelectorAll('label input')], word=$('#word'), modal=$('dialog')
+const seeds=['전망','사과','기차','바다','학교','우산','나무','풍선','토끼','하늘']
+let round=0,turn,words,state,remaining,end,pauses
+function clock(){
+ $('#time').textContent='◷ '+Math.ceil(remaining/1000)+'초'
+ $('#bar').style.width=remaining/150+'%'
+ $('#bar').style.backgroundColor='#ff687c'
+ $('#bar').style.backgroundImage=remaining<=4000?'none':''
+}
+function draw(){
+ const ready=state==='ready', lost=state==='lost', last=words.at(-1)
+ names.forEach((n,i)=>{
+  n.readOnly=!ready
+  n.parentElement.classList.toggle('active',i===(lost?1-turn:turn))
+  n.nextElementSibling.textContent=Math.floor((words.length-(i===(round%2)?0:1))/2)+'점'
+ })
+ $('#turn').textContent=ready?'두 사람의 별명을 정해주세요':lost?'🏆 '+names[1-turn].value+' 승리!':names[turn].value+' 차례'
+ $('#tiles').replaceChildren(...[...last].map(c=>{let b=document.createElement('b');b.textContent=c;return b}))
+ $('#hint').innerHTML=lost?'시간이 다 됐어요!':'<em>‘'+last.at(-1)+'’</em> '+(/[가-힣]/.test(last.at(-1))&&(last.charCodeAt(last.length-1)-44032)%28===0?'로':'으로')+' 시작하는 단어를 입력하세요'
+ $('#count').textContent='단어 '+words.length+'개'
+ $('#left').textContent=pauses+'회 남음'
+ $('#pause').textContent=ready?'↻ 제시어 변경':pauses?'Ⅱ 일시정지':'대결 종료'
+ $('#pause').hidden=lost
+ $('#left').hidden=ready||lost
+ word.style.display=ready||lost?'none':'block'
+ $('#submit').textContent=ready?'대결 시작':lost?'다음 판 준비':'제출하기'
+ $('#msg').textContent=''
+ word.value=''
+ clock()
+}
+function add(w){
+ const li=document.createElement('li'), tag=document.createElement('span')
+ tag.textContent=words.length?names[turn].value:'시작'
+ if(words.length)tag.className='p'+turn
+ li.append(tag,w);$('ul').prepend(li);$('ul').scrollTop=0
+ words.push(w)
+}
+function setup(){
+ state='ready';turn=round%2;remaining=15000;pauses=3;words=[]
+ $('ul').replaceChildren();add(seeds[round%seeds.length]);draw()
+}
+function tick(){
+ if(state!=='play')return
+ remaining=Math.max(0,end-performance.now());clock()
+ if(!remaining){state='lost';draw()}
+}
+setInterval(tick,50)
+word.onkeydown=e=>{if(e.key==='Enter'&&e.isComposing)e.preventDefault()}
+$('form').onsubmit=e=>{
+ e.preventDefault()
+ const fail=t=>$('#msg').textContent=t
+ if(state==='lost'){round++;return setup()}
+ if(state==='ready'){
+ names.forEach((n,i)=>n.value=n.value.trim()||'참가자 '+(i+1))
+ if(names[0].value===names[1].value)return fail('서로 다른 별명을 사용해 주세요.')
+ state='play'
+ }else{
+ tick();if(state!=='play')return
+ const w=word.value.trim().normalize()
+ if(!/^[가-힣]{2,}$/.test(w))return fail('한글 두 글자 이상 입력해 주세요.')
+ if(w[0]!==words.at(-1).at(-1))return fail('첫 글자를 다시 확인해 주세요.')
+ if(words.includes(w))return fail('이미 사용한 단어예요.')
+ add(w);turn=1-turn
+ }
+ remaining=15000;end=performance.now()+remaining;draw();word.focus()
+}
+$('#pause').onclick=()=>{
+ if(state==='ready'){
+ const w=words[0];do{words[0]=seeds[Math.floor(Math.random()*seeds.length)]}while(w===words[0])
+ $('li').lastChild.textContent=words[0];draw();return
+ }
+ tick();if(state!=='play')return
+ if(!pauses){if(confirm('이번 대결을 종료할까요?'))setup();else tick();return}
+ pauses--;state='paused';modal.showModal()
+}
+$('#resume').onclick=()=>modal.close()
+modal.onclose=()=>{
+ if(state!=='paused')return
+ state='play';end=performance.now()+remaining
+ $('#left').textContent=pauses+'회 남음'
+ if(!pauses)$('#pause').textContent='대결 종료'
+ word.focus()
+}
+$('#reset').onclick=()=>{setup();modal.close()}
+setup()
+</script>
+</html>
