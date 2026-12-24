@@ -1,148 +1,107 @@
-const $=s=>document.querySelector(s)
-const statusText=t=>$('#status').textContent=t
-const code=$('#code'), nick=$('#nick'), word=$('#word')
-code.value=location.hash.slice(1)
-nick.value=sessionStorage.getItem('chainNick')||''
-let api,db,uid,room,stop,current,side,offset=0,connected=false,busy=false,expired=false
-const now=()=>Date.now()+offset
+"use strict";
+let api,db,uid,room,unsubscribe,current,side,offset=0,connected=false,busy=false;
+const now=()=>Date.now()+offset;
+const ROOM_PATH="wordChainV2";
+const MAX_COUNT=250;
+$("code").value=location.hash.slice(1);
+try{$("nick").value=sessionStorage.getItem("chainNick")||""}catch{}
+const statusText=t=>$("status").textContent=t;
 async function connect(){
- if(db)return
- const base='https://www.gstatic.com/firebasejs/11.10.0/'
- const [{initializeApp},authLib,rt]=await Promise.all(['app','auth','database'].map(k=>import(base+'firebase-'+k+'.js')))
- const app=initializeApp(window.firebaseConfig,'word-chain')
- const auth=authLib.getAuth(app)
- await auth.authStateReady()
- uid=(auth.currentUser|| (await authLib.signInAnonymously(auth)).user).uid
- api=rt
- db=rt.getDatabase(app)
- rt.onValue(rt.ref(db,'.info/serverTimeOffset'),s=>offset=s.val()||0)
- rt.onValue(rt.ref(db,'.info/connected'),s=>{
-  connected=!!s.val()
-  if(current)statusText(connected?'':'연결을 복구하고 있어요. 시간은 계속 흐릅니다.')
- })
+  if(db)return;
+  if(!window.firebaseConfig?.databaseURL)throw new Error("기존 config.js를 확인해 주세요.");
+  const base="https://www.gstatic.com/firebasejs/11.10.0/firebase-";
+  const [appLib, authLib, rt]=await Promise.all(["app","auth","database"].map(k=>import(base+k+".js")));
+  const app=appLib.initializeApp(window.firebaseConfig,"word-chain-v2");
+  const auth=authLib.getAuth(app);await auth.authStateReady();
+  uid=(auth.currentUser || (await authLib.signInAnonymously(auth)).user).uid;
+  api=rt;db=rt.getDatabase(app);
+  rt.onValue(rt.ref(db,".info/serverTimeOffset"),s=>offset=s.val()||0);
+  rt.onValue(rt.ref(db,".info/connected"),s=>{connected=!!s.val();if(current)statusText(connected?"":"재연결 중… 시간은 계속 흐릅니다.");});
 }
 function reset(){
- stop?.()
- current=room=stop=null
- $('#lobby').hidden=false
- $('#game').hidden=true
- $('#back').hidden=false
- history.replaceState(null,'',location.pathname)
+  unsubscribe?.();unsubscribe=null;current=room=null;
+  $("lobby").hidden=false;$("game").hidden=true;$("back").hidden=false;
+  history.replaceState(null,"",location.pathname);
 }
 async function enter(create){
- if(!window.firebaseConfig?.databaseURL || !window.firebaseConfig?.appId)return statusText('새 Firebase 프로젝트의 웹 앱 설정을 config.js에 입력해 주세요.')
- if(busy)return
- const name=nick.value.trim()
- if(!name)return statusText('별명을 입력하세요.')
- const alphabet='ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
- const id=create?Array.from(crypto.getRandomValues(new Uint8Array(8)),n=>alphabet[n%32]).join(''):code.value.trim().toUpperCase()
- if(!/^[A-Z2-9]{8}$/.test(id))return statusText('방 코드 8자리를 확인하세요.')
- busy=true
- statusText('연결 중…')
- try{
-  await connect()
-  const target=api.ref(db,'wordChainV1/'+id)
-  const t=api.serverTimestamp()
-  if(create){
-   const seeds=['전망','바다','기차','나무','과자','우산']
-   const w=seeds[Math.floor(Math.random()*seeds.length)]
-   await api.set(target,{a:uid,b:'',x:name,y:'',turn:0,created:t,t,word:w,tail:w.at(-1),log:'|'+w+'|'})
-  }else{
-   // 기존 참가자는 읽기 가능, 새 참가자는 빈 자리에만 원자적으로 등록
-   let existing
-   try{existing=await api.get(target)}catch(e){if(!/permission/i.test(e.message))throw e}
-   if(existing&&!existing.exists())return statusText('종료되었거나 없는 방입니다.')
-   if(!existing)await api.update(target,{b:uid,y:name,t})
-  }
-  sessionStorage.setItem('chainNick',name)
-  room=target
-  location.hash=id
-  $('#room').textContent=id
-  statusText('')
-  stop=api.onValue(room,s=>{
-   if(!s.exists()){reset();statusText('방이 종료되었습니다.');return}
-   render(s.val())
-  },()=>{reset();statusText('방이 종료되었거나 접근 권한이 없습니다.')})
- }catch(e){
-  statusText(/permission/i.test(e.message)?'방이 가득 찼거나 만료되었습니다. 방 생성도 안 되면 Firebase 규칙을 확인하세요.':'연결 실패 · 인터넷 연결과 Firebase 익명 로그인을 확인하세요.')
-  console.error(e)
- }finally{busy=false}
+  if(busy)return;
+  const name=$("nick").value.trim();
+  if(!name)return statusText("별명을 입력하세요.");
+  const alphabet="ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  const id=create?Array.from(crypto.getRandomValues(new Uint8Array(8)),n=>alphabet[n%32]).join(""):$("code").value.trim().toUpperCase();
+  if(!/^[A-Z2-9]{8}$/.test(id))return statusText("방 코드 8자리를 확인해 주세요.");
+  busy=true;$("create").disabled=$("join").disabled=true;statusText("연결 중…");
+  try{
+    await connect();
+    const target=api.ref(db,ROOM_PATH+"/"+id),t=api.serverTimestamp();
+    if(create){
+      const w=seed();await api.set(target,{a:uid,b:"",x:name,y:"",turn:0,created:t,t,word:w,tail:w.at(-1),log:"|"+w+"|",count:0,round:1});
+    }else{
+      // 참가 전에는 방 읽기 불가, 초대 코드로 빈 자리에 등록.
+      let existing;try{existing=await api.get(target)}catch(e){if(!/permission/i.test(e.message))throw e;}
+      if(existing&&!existing.exists())throw new Error("없는 방입니다.");
+      if(!existing)await api.update(target,{b:uid,y:name,t});
+    }
+    try{sessionStorage.setItem("chainNick",name)}catch{}
+    room=target;location.hash=id;$("room").textContent=id;statusText("");
+    unsubscribe=api.onValue(room,s=>{if(!s.exists()){reset();statusText("방이 종료되었어요.");return;}render(s.val());},()=>{reset();statusText("방 접근이 종료되었어요.");});
+  }catch(e){statusText(/permission/i.test(e.message)?"방 참가 실패 · Firebase 보안 규칙에 wordChainV2가 추가되었는지 확인하세요.":e.message||"연결 실패 · 익명 로그인을 확인하세요.");console.error(e);}
+  finally{busy=false;$("create").disabled=$("join").disabled=false;}
 }
-$('#create').onclick=()=>enter(true)
-$('#join').onclick=()=>enter(false)
-$('#copy').onclick=async()=>{
- const link=location.href.split('#')[0]+'#'+$('#room').textContent
- try{await navigator.clipboard.writeText(link);statusText('초대 링크를 복사했어요.')}
- catch{prompt('이 링크를 복사해 주세요.',link)}
-}
-$('#leave').onclick=async()=>{
- if(!confirm('두 사람의 대결을 종료하고 방을 삭제할까요?'))return
- try{await api.remove(room)}catch{statusText('삭제하지 못했습니다. 다시 시도해 주세요.')}
-}
+$("create").onclick=()=>enter(true);$("join").onclick=()=>enter(false);
+$("copy").onclick=async()=>{const link=location.href.split("#")[0]+"#"+$("room").textContent;try{await navigator.clipboard.writeText(link);statusText("초대 링크를 복사했어요.");}catch{prompt("초대 링크를 복사해 주세요.",link);}};
+$("leave").onclick=async()=>{if(!room||!confirm("두 사람의 방을 종료할까요?"))return;try{await api.remove(room);}catch{statusText("방 종료 실패. 다시 시도해 주세요.");}};
+function expired(r){return !!r.b&&(now()>=r.t+turnLimit(r.count)||r.count>=MAX_COUNT);}
+function isOld(r){return now()>=r.created+3600000;}
 function render(r){
- current=r
- side=r.a===uid?0:1
- expired=false
- $('#game').hidden=$('#back').hidden=false
- $('#back').hidden=$('#lobby').hidden=true
- $('#copy').hidden=!!r.b
- const list=r.log.slice(1,-1).split('|')
- const names=[r.x,r.y||'참가 대기 중']
- document.querySelectorAll('label').forEach((el,i)=>{
-  el.classList.toggle('active',!!r.b&&r.turn===i)
-  el.textContent=names[i]+(side===i?' (나)':'')
-  const score=document.createElement('strong')
-  score.textContent=Math.floor((list.length-i)/2)+'점'
-  el.append(score)
- })
- $('#count').textContent='단어 '+list.length+'개'
- $('#tiles').replaceChildren(...Array.from(r.word,c=>{
-  const b=document.createElement('b');b.textContent=c;return b
- }))
- $('ul').replaceChildren(...list.map((w,i)=>{
-  const li=document.createElement('li'),tag=document.createElement('span')
-  tag.textContent=i?names[(i-1)%2]:'시작'
-  tag.className='p'+((i-1)%2)
-  li.append(tag,w);return li
- }).reverse())
- $('ul').scrollTop=0
- $('#turn').textContent=!r.b?'친구를 기다리고 있어요':side===r.turn?'나의 차례':names[r.turn]+' 차례'
- $('#hint').textContent=r.b?'첫 글자 · '+r.tail:'친구에게 초대 링크나 방 코드를 보내세요.'
- $('#msg').textContent=''
- $('form').hidden=!r.b||side!==r.turn
- word.value=''
- tick()
- if(!$('form').hidden)word.focus()
+  const changed=!current||r.round!==current.round||r.count!==current.count||r.b!==current.b;
+  current=r;side=r.a===uid?0:1;
+  $("lobby").hidden=$("back").hidden=true;$("game").hidden=false;
+  const names=[r.x,r.y||"참가 대기 중"];
+  for(let i=0;i<2;i++){
+    $("name"+i).textContent=names[i]+(i===side?" (나)":"");
+    $("score"+i).textContent=(i===0?Math.ceil(r.count/2):Math.floor(r.count/2))+"점";
+  }
+  $("round").textContent=r.round+"라운드";
+  displayWord(r.word);displayWords(r.log.slice(1,-1).split("|"),names);
+  if(changed){$("answer").value="";$("message").textContent="";}
+  tick();
+  if(changed&&!$("form").hidden)$("answer").focus();
 }
 function tick(){
- const r=current
- if(!r||expired)return
- const ms=r.b?Math.max(0,Math.min(15000,r.t+15000-now())):15000
- $('#time').textContent='◷ '+Math.ceil(ms/1000)+'초'
- $('#bar').style.width=ms/150+'%'
- if(!ms||now()>=r.created+3600000){
-  expired=true
-  $('form').hidden=true
-  $('#turn').textContent=ms?'방이 만료되었습니다':(side===r.turn?'시간 초과 · 패배':'🏆 승리! 상대 시간 초과')
-  $('#hint').textContent='나가기를 누르면 새 방을 만들 수 있어요.'
-  document.querySelectorAll('label').forEach(l=>l.classList.remove('active'))
- }
+  const r=current;if(!r)return;
+  const max=turnLimit(r.count),left=r.b?Math.max(0,r.t+max-now()):max;
+  const over=expired(r),old=isOld(r),active=!!r.b&&!over&&!old;
+  displayTime(left,max);
+  ["0","1"].forEach(i=>{$("p"+i).classList.toggle("active",active&&r.turn===Number(i));$("state"+i).textContent=active&&r.turn===Number(i)?"현재 차례":active?"기다리는 중":"";});
+  $("form").hidden=!active||side!==r.turn;
+  $("send").disabled=busy||!connected;
+  $("result").hidden=!over&&!old;
+  $("retry").hidden=side!==0||old;$("retry").disabled=busy||!connected;
+  if(old){$("turn").textContent="방 이용 시간이 끝났어요."; $("winner").textContent="새 방을 만들어 주세요."; $("hint").textContent="방 나가기를 눌러주세요.";}
+  else if(over){$("turn").textContent="라운드 종료";$("winner").textContent=r.count>=MAX_COUNT?"최대 단어 수 도달 · 무승부":side===r.turn?"시간 초과 · 상대 승리":"승리! 상대 시간 초과";$("hint").textContent=side===0?"같은 방에서 다시 시작할 수 있어요.":"방장이 다시 도전할 때까지 기다려 주세요.";}
+  else{$("turn").textContent=!r.b?"친구를 기다리고 있어요":side===r.turn?"나의 차례":"상대방 차례";$("hint").textContent=r.b?"'"+r.tail+"'으로 시작하는 단어를 이어 주세요.":"친구에게 방 코드나 초대 링크를 전달하세요.";}
 }
-setInterval(tick,80)
-word.onkeydown=e=>{if(e.isComposing&&e.key==='Enter')e.preventDefault()}
-$('form').onsubmit=async e=>{
- e.preventDefault()
- tick()
- const r=current,w=word.value.trim().normalize()
- const fail=t=>$('#msg').textContent=t
- if(!r?.b||expired||busy||side!==r.turn)return
- if(!connected)return fail('연결을 기다려 주세요.')
- if(!/^[가-힣]{2,20}$/.test(w))return fail('한글 2~20글자를 입력하세요.')
- if(!w.startsWith(r.tail))return fail('첫 글자를 확인하세요.')
- if(r.log.includes('|'+w+'|'))return fail('이미 사용한 단어예요.')
- busy=true
- try{await api.update(room,{turn:1-side,t:api.serverTimestamp(),word:w,tail:w.at(-1),log:r.log+w+'|'})}
- catch{fail('제출되지 않았습니다. 남은 시간과 차례를 확인하세요.')}
- finally{busy=false}
-}
-
+setInterval(tick,100);
+$("retry").onclick=async()=>{
+  const r=current;if(!r||side!==0||!expired(r)||isOld(r)||busy||!connected)return;
+  busy=true;tick();const w=seed();
+  try{await api.update(room,{turn:0,t:api.serverTimestamp(),word:w,tail:w.at(-1),log:"|"+w+"|",count:0,round:r.round+1});}
+  catch(e){statusText("재도전 실패. 보안 규칙과 연결을 확인하세요.");}
+  finally{busy=false;tick();}
+};
+$("answer").onkeydown=e=>{if(e.isComposing&&e.key==="Enter")e.preventDefault()};
+$("form").onsubmit=async e=>{
+  e.preventDefault();const r=current;tick();
+  if(!r?.b||expired(r)||isOld(r)||side!==r.turn||busy||!connected)return;
+  const w=clean($("answer").value),error=errorFor(w,r.word,r.log.slice(1,-1).split("|"));
+  if(error){$("message").textContent=error;return;}
+  busy=true;tick();
+  try{
+    if(DICTIONARY_URL)$("message").textContent="사전 확인 중…";
+    if(!await checkDictionary(w)){$("message").textContent="사전에 없는 단어예요.";return;}
+    if(!current||current.round!==r.round||current.count!==r.count||expired(current)||isOld(current)||!connected)return;
+    await api.update(room,{turn:1-side,t:api.serverTimestamp(),word:w,tail:w.at(-1),log:r.log+w+"|",count:r.count+1});
+  }catch(e){$("message").textContent="제출 실패 · 차례, 시간, 연결을 확인하세요.";console.error(e);}
+  finally{busy=false;tick();}
+};
